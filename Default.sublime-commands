@@ -1,7 +1,7 @@
 [
 	{
 		"caption": "JSON: Sort Array by Property",
-		"command": "sort_json_array"
+		"command": "sort_json"
 	},
 	{
 		"caption": "JSON: Sort Object Property Keys",

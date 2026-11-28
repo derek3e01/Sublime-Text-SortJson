@@ -3,7 +3,7 @@
 A zero-dependency **Sublime Text 4** plugin to sort JSON and JSONC arrays of objects by property value or alphabetically sort JSON object property key names.
 
 ## Features
-- **Sort JSON Arrays by Property (`sort_json_array`):**
+- **Sort JSON Arrays by Property (`sort_json`):**
   - Auto-detects the innermost enclosing JSON array under your primary cursor.
   - Populates an interactive Command Palette dropdown with discovered keys (up to 3 levels deep) along with inferred types and sample values.
   - Handles missing/null values gracefully and preserves numeric/boolean/string comparison order.
