@@ -37,6 +37,13 @@ SortJson supports one selection or cursor at a time. It rejects multiple selecti
   - Command Palette: **JSON: Sort Object Property Keys**
   - Menu: **Edit > Sort JSON > Sort Object Property Keys...**
 
+### Target and property paths
+
+- `data.items[2].name` uses a zero-based array index. A root array index is written `[0]`.
+- `["display.name"]`, `["2"]`, and `[""]` address literal object keys. Use standard JSON string escaping for quotes and backslashes inside brackets.
+- Legacy paths such as `data.items.2.name` still work. Quote literal keys containing brackets or dots to distinguish them from path syntax.
+- The same syntax works for array targets, object targets, and sort properties. Auto-detected paths and property suggestions use bracket notation where needed.
+
 ## Tip: Custom Keyboard Shortcuts
 To avoid conflicting with your existing shortcuts, this package does not define default key bindings. You can add your own via **Preferences > Key Bindings**:
 

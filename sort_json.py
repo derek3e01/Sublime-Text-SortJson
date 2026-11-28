@@ -111,10 +111,96 @@ def _run_sort(view, edit, label, target_path, expected_type, sort_target, json_o
 	sublime.status_message(message)
 
 
-def _detect_container_path_at_cursor(raw_text, cursor_offset):
-	"""Determine the dot-notated path to the innermost array or object enclosing cursor_offset."""
-	stack = []
+_BARE_PATH_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+_PATH_SEGMENT_RE = re.compile(r"[^.\[\]]+")
+_PATH_INDEX_RE = re.compile(r"[0-9]+")
+_PATH_DECODER = json.JSONDecoder()
 
+
+def _append_path_segment(path, segment):
+	"""Encode an exact object key or array index as an addressable path segment."""
+	if isinstance(segment, int):
+		return "{}[{}]".format(path, segment)
+	if _BARE_PATH_KEY_RE.fullmatch(segment):
+		return "{}.{}".format(path, segment) if path else segment
+	return "{}[{}]".format(path, json.dumps(segment))
+
+
+def _parse_path(path):
+	"""Parse paths into (kind, value) segments; bare numeric segments are legacy."""
+	if not path:
+		return ()
+	# Preserve legacy bare dot paths, including literal empty segments.
+	if "[" not in path and "]" not in path:
+		return tuple(("bare", part) for part in path.split("."))
+
+	parts = []
+	pos = 0
+
+	def invalid():
+		return ValueError('Invalid path at character {}: use [0] for an array index or ["key"] for an object key.'.format(pos + 1))
+
+	def skip_whitespace():
+		nonlocal pos
+		while pos < len(path) and path[pos].isspace():
+			pos += 1
+
+	while pos < len(path):
+		if path[pos] == "[":
+			pos += 1
+			skip_whitespace()
+			if pos < len(path) and path[pos] == '"':
+				try:
+					key, pos = _PATH_DECODER.raw_decode(path, pos)
+				except ValueError:
+					raise invalid() from None
+				parts.append(("key", key))
+			else:
+				match = _PATH_INDEX_RE.match(path, pos)
+				if not match:
+					raise invalid()
+				parts.append(("index", int(match.group())))
+				pos = match.end()
+			skip_whitespace()
+			if pos == len(path) or path[pos] != "]":
+				raise invalid()
+			pos += 1
+		else:
+			match = _PATH_SEGMENT_RE.match(path, pos)
+			if not match:
+				raise invalid()
+			parts.append(("bare", match.group()))
+			pos = match.end()
+
+		if pos < len(path) and path[pos] == ".":
+			pos += 1
+			if not _PATH_SEGMENT_RE.match(path, pos):
+				raise invalid()
+		elif pos < len(path) and path[pos] != "[":
+			raise invalid()
+
+	return tuple(parts)
+
+
+def _follow_path(data, parts):
+	"""Traverse typed segments without confusing a quoted key with an index."""
+	current = data
+	for kind, segment in parts:
+		if isinstance(current, dict) and kind != "index" and segment in current:
+			current = current[segment]
+		elif isinstance(current, list) and (kind == "index" or (kind == "bare" and segment.isdecimal())):
+			idx = int(segment)
+			if idx >= len(current):
+				raise ValueError("Array index '{}' is out of range.".format(segment))
+			current = current[idx]
+		else:
+			raise ValueError("Path segment '{}' not found in JSON structure.".format(segment))
+	return current
+
+
+def _cursor_stack(raw_text, cursor_offset):
+	"""Track open containers and the current key or index within each."""
+	stack = []
 	for match in _TOKEN_RE.finditer(raw_text):
 		if match.start() >= cursor_offset:
 			break
@@ -122,7 +208,6 @@ def _detect_container_path_at_cursor(raw_text, cursor_offset):
 		token = match.group(0)
 		if token.startswith(("//", "/*")):
 			continue
-
 		if token == "{":
 			stack.append(["object", None, True])
 		elif token == "[":
@@ -130,121 +215,51 @@ def _detect_container_path_at_cursor(raw_text, cursor_offset):
 		elif token in ("}", "]"):
 			if stack:
 				stack.pop()
-		elif token == ":":
-			if stack and stack[-1][0] == "object":
-				stack[-1][2] = False
-		elif token == ",":
-			if stack:
-				if stack[-1][0] == "object":
-					stack[-1][1] = None
-					stack[-1][2] = True
-				elif stack[-1][0] == "array":
-					stack[-1][1] += 1
-		elif token.startswith('"'):
-			if stack and stack[-1][0] == "object" and stack[-1][2]:
+		elif stack:
+			frame = stack[-1]
+			if frame[0] == "array":
+				if token == ",":
+					frame[1] += 1
+			elif token == ":":
+				frame[2] = False
+			elif token == ",":
+				frame[1] = None
+				frame[2] = True
+			elif token.startswith('"') and frame[2]:
 				try:
-					stack[-1][1] = json.loads(token)
+					frame[1] = json.loads(token)
 				except ValueError:
-					stack[-1][1] = token[1:-1]
+					frame[1] = token[1:-1]
+	return stack
 
-	if not stack:
-		return ""
 
-	parts = []
-	for frame in stack:
-		if frame[0] == "object" and frame[1] is not None:
-			parts.append(frame[1])
-		elif frame[0] == "array":
-			parts.append(str(frame[1]))
-	return ".".join(parts)
+def _path_to_container(stack, index):
+	path = ""
+	for frame in stack[:index]:
+		if frame[1] is not None:
+			path = _append_path_segment(path, frame[1])
+	return path
+
+
+def _detect_container_path_at_cursor(raw_text, cursor_offset):
+	"""Find the path of the innermost containing array or object."""
+	stack = _cursor_stack(raw_text, cursor_offset)
+	return _path_to_container(stack, len(stack) - 1) if stack else ""
 
 
 def _detect_array_path_at_cursor(raw_text, cursor_offset):
-	"""Determine the dot-notated path to the innermost array enclosing cursor_offset."""
-	stack = []
-	last_array_path = ""
-
-	for match in _TOKEN_RE.finditer(raw_text):
-		if match.start() >= cursor_offset:
-			break
-
-		token = match.group(0)
-		if token.startswith(("//", "/*")):
-			continue
-
-		if token == "{":
-			stack.append(["object", None, True])
-		elif token == "[":
-			parts = []
-			for frame in stack:
-				if frame[0] == "object" and frame[1] is not None:
-					parts.append(frame[1])
-				elif frame[0] == "array":
-					parts.append(str(frame[1]))
-			last_array_path = ".".join(parts)
-			stack.append(["array", 0])
-		elif token in ("}", "]"):
-			if stack:
-				stack.pop()
-			last_array_path = _build_innermost_array_path(stack)
-		elif token == ":":
-			if stack and stack[-1][0] == "object":
-				stack[-1][2] = False
-		elif token == ",":
-			if stack:
-				if stack[-1][0] == "object":
-					stack[-1][1] = None
-					stack[-1][2] = True
-				elif stack[-1][0] == "array":
-					stack[-1][1] += 1
-		elif token.startswith('"'):
-			if stack and stack[-1][0] == "object" and stack[-1][2]:
-				try:
-					stack[-1][1] = json.loads(token)
-				except ValueError:
-					stack[-1][1] = token[1:-1]
-
-	if any(frame[0] == "array" for frame in stack):
-		return last_array_path
+	"""Find the path of the innermost containing array."""
+	stack = _cursor_stack(raw_text, cursor_offset)
+	for index in range(len(stack) - 1, -1, -1):
+		if stack[index][0] == "array":
+			return _path_to_container(stack, index)
 	return ""
 
 
-def _build_innermost_array_path(stack):
-	"""Return the dot-notated path of the deepest open array in stack."""
-	deepest_array_idx = -1
-	for idx, frame in enumerate(stack):
-		if frame[0] == "array":
-			deepest_array_idx = idx
-
-	if deepest_array_idx == -1:
-		return ""
-
-	parts = []
-	for frame in stack[:deepest_array_idx]:
-		if frame[0] == "object" and frame[1] is not None:
-			parts.append(frame[1])
-		elif frame[0] == "array":
-			parts.append(str(frame[1]))
-	return ".".join(parts)
-
-
 def _resolve_target_node(data, target_path, expected_type=None):
-	"""Traverse dot-notated keys/indices to locate the target container in place."""
-	current = data
+	"""Traverse a path to locate the target container in place."""
 	clean_path = (target_path or "").strip()
-
-	if clean_path:
-		for part in clean_path.split("."):
-			if isinstance(current, dict) and part in current:
-				current = current[part]
-			elif isinstance(current, list) and part.isdigit():
-				idx = int(part)
-				if 0 <= idx < len(current):
-					current = current[idx]
-				else:
-					raise ValueError("Array index '{}' is out of range.".format(part))
-			else:
-				raise ValueError("Path segment '{}' not found in JSON structure.".format(part))
+	current = _follow_path(data, _parse_path(clean_path))
 
 	if expected_type is not None and not isinstance(current, expected_type):
 		target_label = "'{}'".format(clean_path) if clean_path else "root"
@@ -277,26 +292,34 @@ def _sort_object_keys_in_place(node, descending=False, recursive=True):
 
 
 def _collect_object_keys(items, max_depth=3):
-	"""Collect unique dot-notated keys and sample values across array objects."""
+	"""Collect unique addressable paths and sample values across array objects."""
 	key_samples = {}
 	key_order = []
 
-	def _walk(obj, prefix, depth):
-		if not isinstance(obj, dict) or depth > max_depth:
+	def _walk(node, prefix, depth):
+		if depth > max_depth:
 			return
-		for k, v in obj.items():
-			full_key = "{}.{}".format(prefix, k) if prefix else k
+		if isinstance(node, dict):
+			children = node.items()
+		elif isinstance(node, list):
+			children = enumerate(node)
+		else:
+			return
+
+		for key, value in children:
+			full_key = _append_path_segment(prefix, key)
 			if full_key not in key_samples:
 				key_order.append(full_key)
-				key_samples[full_key] = v
-			elif key_samples[full_key] is None and v is not None:
-				key_samples[full_key] = v
+				key_samples[full_key] = value
+			elif key_samples[full_key] is None and value is not None:
+				key_samples[full_key] = value
 
-			if isinstance(v, dict):
-				_walk(v, full_key, depth + 1)
+			if isinstance(value, (dict, list)):
+				_walk(value, full_key, depth + 1)
 
 	for entry in items:
-		_walk(entry, "", 1)
+		if isinstance(entry, dict):
+			_walk(entry, "", 1)
 
 	return [(k, key_samples[k]) for k in key_order]
 
@@ -320,16 +343,15 @@ def _format_sample_annotation(sample_val):
 
 
 def _extract_sort_value(item, key_path):
-	"""Safely extract dot-notated property values with type-consistent fallback."""
+	"""Extract a property value using a path string or pre-parsed segments."""
 	if not isinstance(item, dict):
 		return (1, "")
 
-	current = item
-	for part in key_path.split("."):
-		if isinstance(current, dict) and part in current:
-			current = current[part]
-		else:
-			return (1, "")
+	parts = _parse_path(key_path) if isinstance(key_path, str) else key_path
+	try:
+		current = _follow_path(item, parts)
+	except ValueError:
+		return (1, "")
 
 	if current is None:
 		return (1, "")
@@ -358,7 +380,7 @@ class ArrayPathInputHandler(sublime_plugin.TextInputHandler):
 		return []
 
 	def placeholder(self):
-		return "Target array path (leave empty for root array, e.g., data.items)"
+		return "Target array path (leave empty for root array, e.g., data.items[0].rows)"
 
 	def preview(self, text):
 		clean = text.strip()
@@ -454,7 +476,7 @@ class ObjectPathInputHandler(sublime_plugin.TextInputHandler):
 		return []
 
 	def placeholder(self):
-		return "Target path (leave empty for entire JSON document, e.g., config.settings)"
+		return "Target path (leave empty for entire JSON document, e.g., data.items[0].settings)"
 
 	def preview(self, text):
 		clean = text.strip()
@@ -515,8 +537,9 @@ class SortJsonCommand(sublime_plugin.TextCommand):
 			return
 
 		def sort_target(target_list):
+			key_parts = _parse_path(clean_key)
 			target_list.sort(
-				key=lambda item: _extract_sort_value(item, clean_key),
+				key=lambda item: _extract_sort_value(item, key_parts),
 				reverse=bool(descending),
 			)
 			location = " at '{}'".format(array_path.strip()) if array_path.strip() else ""
