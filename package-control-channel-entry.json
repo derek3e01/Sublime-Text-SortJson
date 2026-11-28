@@ -9,6 +9,7 @@
 			"releases": [
 				{
 					"sublime_text": ">=4000",
+					"platforms": ["osx", "windows", "linux"],
 					"tags": true
 				}
 			]
