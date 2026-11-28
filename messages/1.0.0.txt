@@ -1,5 +1,5 @@
 SortJson v1.0.0
-=====================
+===============
 
 Initial release:
   - Sort JSON/JSONC arrays of objects by top-level or nested dot-notated keys.

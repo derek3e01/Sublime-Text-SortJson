@@ -1,2 +1,7 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Exclude repository-only files from Package Control releases
+.gitignore export-ignore
+.gitattributes export-ignore
+package-control-channel-entry.json export-ignore

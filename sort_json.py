@@ -482,6 +482,11 @@ class SortJsonCommand(sublime_plugin.TextCommand):
 		)
 
 
+class SortJsonArrayCommand(SortJsonCommand):
+	"""Alias preserving backward compatibility for sort_json_array."""
+	pass
+
+
 class SortJsonObjectKeysCommand(sublime_plugin.TextCommand):
 	def input(self, args):
 		if "target_path" not in args:
