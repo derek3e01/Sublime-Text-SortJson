@@ -1,0 +1,8 @@
+SortJson v1.0.0
+=====================
+
+Initial release:
+  - Sort JSON/JSONC arrays of objects by top-level or nested dot-notated keys.
+  - Auto-detect enclosing array or object path at the current cursor position.
+  - Interactive Command Palette dropdown showing discovered keys and sample types.
+  - Alphabetical sorting for JSON object property key names (recursive or top-level).

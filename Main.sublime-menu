@@ -1,0 +1,29 @@
+[
+	{
+		"id": "edit",
+		"children": [
+			{
+				"caption": "Sort JSON",
+				"id": "sort-json",
+				"children": [
+					{
+						"caption": "Sort Array by Property...",
+						"command": "show_overlay",
+						"args": {
+							"overlay": "command_palette",
+							"command": "sort_json_array"
+						}
+					},
+					{
+						"caption": "Sort Object Property Keys...",
+						"command": "show_overlay",
+						"args": {
+							"overlay": "command_palette",
+							"command": "sort_json_object_keys"
+						}
+					}
+				]
+			}
+		]
+	}
+]

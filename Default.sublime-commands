@@ -1,0 +1,10 @@
+[
+	{
+		"caption": "JSON: Sort Array by Property",
+		"command": "sort_json_array"
+	},
+	{
+		"caption": "JSON: Sort Object Property Keys",
+		"command": "sort_json_object_keys"
+	}
+]

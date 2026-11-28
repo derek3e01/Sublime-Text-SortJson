@@ -1,0 +1,8 @@
+SortJson has been installed!
+
+Available Commands (via Command Palette or Edit > Sort JSON):
+  - JSON: Sort Array by Property     (Ctrl+Alt+S / Cmd+Alt+S)
+  - JSON: Sort Object Property Keys  (Ctrl+Alt+K / Cmd+Alt+K)
+
+Supports standard JSON and JSONC (.sublime-settings, .sublime-keymap, etc.)
+with automatic cursor path detection and type-annotated property dropdowns.
