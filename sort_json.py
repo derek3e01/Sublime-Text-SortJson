@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import sublime
 import sublime_plugin
@@ -48,15 +49,28 @@ def _get_target_region(view):
 	return sublime.Region(0, view.size())
 
 
+def _reject_constant(token):
+	raise ValueError("{} is not a valid JSON number.".format(token))
+
+
+def _parse_finite_float(token):
+	value = float(token)
+	if not math.isfinite(value):
+		raise ValueError("Number {} is outside the supported finite float range.".format(token))
+	return value
+
+
 def _load_target(raw_text, target_path, expected_type=None):
-	document = json.loads(_strip_jsonc(raw_text))
+	document = json.loads(
+		_strip_jsonc(raw_text), parse_constant=_reject_constant, parse_float=_parse_finite_float
+	)
 	return document, _resolve_target_node(document, target_path, expected_type)
 
 
 def _format_document(document, view):
 	settings = view.settings()
 	indent = " " * settings.get("tab_size", 4) if settings.get("translate_tabs_to_spaces", False) else "\t"
-	return json.dumps(document, indent=indent, ensure_ascii=False)
+	return json.dumps(document, indent=indent, ensure_ascii=False, allow_nan=False)
 
 
 def _run_sort(view, edit, label, target_path, expected_type, sort_target):
