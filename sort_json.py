@@ -343,23 +343,26 @@ def _format_sample_annotation(sample_val):
 
 
 def _extract_sort_value(item, key_path):
-	"""Extract a property value using a path string or pre-parsed segments."""
+	"""Return comparable keys without rounding integers or mixing value types."""
 	if not isinstance(item, dict):
-		return (1, "")
+		return (4, "")
 
 	parts = _parse_path(key_path) if isinstance(key_path, str) else key_path
 	try:
 		current = _follow_path(item, parts)
 	except ValueError:
-		return (1, "")
+		return (4, "")
 
 	if current is None:
-		return (1, "")
+		return (4, "")
 	if isinstance(current, bool):
 		return (0, int(current))
 	if isinstance(current, (int, float)):
-		return (0, float(current))
-	return (0, str(current).lower())
+		return (1, current)
+	if isinstance(current, str):
+		return (2, current.lower())
+	return (3, json.dumps(current, sort_keys=True, ensure_ascii=False, allow_nan=False).lower())
+
 
 
 class ArrayPathInputHandler(sublime_plugin.TextInputHandler):
