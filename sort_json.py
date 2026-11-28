@@ -39,9 +39,13 @@ def _strip_jsonc(raw_text):
 
 
 def _get_target_region(view):
-	"""Use the first nonempty selection, or the whole buffer."""
-	selections = [region for region in view.sel() if not region.empty()]
-	return selections[0] if selections else sublime.Region(0, view.size())
+	"""Use one selection or the whole buffer; never ignore extra regions."""
+	selections = view.sel()
+	if len(selections) > 1:
+		raise ValueError("Multiple selections or cursors are not supported. Keep just one and try again.")
+	if selections and not selections[0].empty():
+		return selections[0]
+	return sublime.Region(0, view.size())
 
 
 def _load_target(raw_text, target_path, expected_type=None):
@@ -455,7 +459,7 @@ class SortJsonCommand(sublime_plugin.TextCommand):
 		if "array_path" not in args:
 			detected = ""
 			selections = self.view.sel()
-			if selections:
+			if len(selections) == 1:
 				primary_sel = selections[0]
 				if primary_sel.empty():
 					full_text = self.view.substr(sublime.Region(0, self.view.size()))
@@ -499,7 +503,7 @@ class SortJsonObjectKeysCommand(sublime_plugin.TextCommand):
 		if "target_path" not in args:
 			detected = ""
 			selections = self.view.sel()
-			if selections:
+			if len(selections) == 1:
 				primary_sel = selections[0]
 				if primary_sel.empty():
 					full_text = self.view.substr(sublime.Region(0, self.view.size()))

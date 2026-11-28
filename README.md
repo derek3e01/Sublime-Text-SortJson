@@ -27,6 +27,8 @@ A zero-dependency **Sublime Text 4** plugin to sort JSON and JSONC arrays of obj
    ```
 
 ## Usage
+SortJson supports one selection or cursor at a time. It rejects multiple selections or cursors without changing the buffer.
+
 - **Sort Array by Property:**
   - Command Palette: **JSON: Sort Array by Property**
   - Menu: **Edit > Sort JSON > Sort Array by Property...**
