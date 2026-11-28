@@ -6,5 +6,19 @@
 	{
 		"caption": "JSON: Sort Object Property Keys",
 		"command": "sort_json_object_keys"
+	},
+	{
+		"caption": "JSON: Sort Array by Property (Plain JSON Only)",
+		"command": "sort_json",
+		"args": {
+			"json_only": true
+		}
+	},
+	{
+		"caption": "JSON: Sort Object Property Keys (Plain JSON Only)",
+		"command": "sort_json_object_keys",
+		"args": {
+			"json_only": true
+		}
 	}
 ]

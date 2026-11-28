@@ -30,7 +30,12 @@ def _strip_jsonc(raw_text):
 		token = match.group(0)
 		if token.startswith('"'):
 			return token
-		return token[1:]
+		previous = match.start() - 1
+		while previous >= 0 and no_comments[previous] in " \t\r\n":
+			previous -= 1
+		if previous < 0 or no_comments[previous] in "[{,:":
+			return token  # An empty or missing element is not a trailing comma.
+		return " "  # Keep parse error offsets aligned with the original input.
 
 	return re.sub(
 		r'"(?:\\.|[^"\\])*"|,(?=\s*[\}\]])',
@@ -60,11 +65,10 @@ def _parse_finite_float(token):
 	return value
 
 
-def _load_target(raw_text, target_path, expected_type=None):
-	document = json.loads(
-		_strip_jsonc(raw_text), parse_constant=_reject_constant, parse_float=_parse_finite_float
-	)
-	return document, _resolve_target_node(document, target_path, expected_type)
+def _load_target(raw_text, target_path, expected_type=None, json_only=False):
+	source = raw_text if json_only else _strip_jsonc(raw_text)
+	document = json.loads(source, parse_constant=_reject_constant, parse_float=_parse_finite_float)
+	return document, _resolve_target_node(document, target_path, expected_type), source != raw_text
 
 
 def _format_document(document, view):
@@ -73,23 +77,35 @@ def _format_document(document, view):
 	return json.dumps(document, indent=indent, ensure_ascii=False, allow_nan=False)
 
 
-def _run_sort(view, edit, label, target_path, expected_type, sort_target):
+def _run_sort(view, edit, label, target_path, expected_type, sort_target, json_only=False):
 	"""Parse, sort, and format before performing a single buffer edit."""
 	try:
 		region = _get_target_region(view)
-		document, target = _load_target(view.substr(region), target_path, expected_type)
+		document, target, converts_jsonc = _load_target(
+			view.substr(region), target_path, expected_type, json_only
+		)
 		message = sort_target(target)
 		formatted = _format_document(document, view)
 	except json.JSONDecodeError as exc:
 		sublime.error_message(
-			"{}: Invalid JSON/JSONC at line {}, column {} ({}).".format(
-				label, exc.lineno, exc.colno, exc.msg
+			"{}: Invalid {} at line {}, column {} ({}).".format(
+				label, "JSON" if json_only else "JSON/JSONC", exc.lineno, exc.colno, exc.msg
 			)
 		)
 		return
 	except (ValueError, RecursionError) as exc:
 		sublime.error_message("{}: {}".format(label, exc))
 		return
+
+	if converts_jsonc:
+		selections = view.sel()
+		scope = "the selected text" if selections and not selections[0].empty() else "the entire file"
+		if not sublime.ok_cancel_dialog(
+			"Sorting will convert {} to plain JSON. It will remove comments and trailing commas "
+			"and reformat that region, even outside the object or array being sorted. Continue?".format(scope),
+			"Convert and Sort",
+		):
+			return
 
 	view.replace(edit, region, formatted)
 	sublime.status_message(message)
@@ -325,9 +341,10 @@ def _extract_sort_value(item, key_path):
 
 
 class ArrayPathInputHandler(sublime_plugin.TextInputHandler):
-	def __init__(self, view, detected_path=""):
+	def __init__(self, view, detected_path="", json_only=False):
 		self._view = view
 		self._detected_path = detected_path
+		self._json_only = json_only
 
 	def name(self):
 		return "array_path"
@@ -349,14 +366,15 @@ class ArrayPathInputHandler(sublime_plugin.TextInputHandler):
 
 	def next_input(self, args):
 		if "property_key" not in args:
-			return SortPropertyListInputHandler(self._view, args.get("array_path", ""))
+			return SortPropertyListInputHandler(self._view, args.get("array_path", ""), self._json_only)
 		return None
 
 
 class SortPropertyListInputHandler(sublime_plugin.ListInputHandler):
-	def __init__(self, view, array_path=""):
+	def __init__(self, view, array_path="", json_only=False):
 		self._view = view
 		self._array_path = array_path
+		self._json_only = json_only
 
 	def name(self):
 		return "property_key"
@@ -367,7 +385,9 @@ class SortPropertyListInputHandler(sublime_plugin.ListInputHandler):
 	def list_items(self):
 		try:
 			region = _get_target_region(self._view)
-			_, target_list = _load_target(self._view.substr(region), self._array_path, list)
+			_, target_list, _ = _load_target(
+				self._view.substr(region), self._array_path, list, self._json_only
+			)
 			discovered = _collect_object_keys(target_list)
 		except (ValueError, RecursionError) as exc:
 			return [
@@ -478,9 +498,9 @@ class SortJsonCommand(sublime_plugin.TextCommand):
 				if primary_sel.empty():
 					full_text = self.view.substr(sublime.Region(0, self.view.size()))
 					detected = _detect_array_path_at_cursor(full_text, primary_sel.begin())
-			return ArrayPathInputHandler(self.view, detected)
+			return ArrayPathInputHandler(self.view, detected, args.get("json_only", False))
 		if "property_key" not in args:
-			return SortPropertyListInputHandler(self.view, args.get("array_path", ""))
+			return SortPropertyListInputHandler(self.view, args.get("array_path", ""), args.get("json_only", False))
 		if "descending" not in args:
 			return SortOrderInputHandler()
 		return None
@@ -488,7 +508,7 @@ class SortJsonCommand(sublime_plugin.TextCommand):
 	def input_description(self):
 		return "Sort JSON Array"
 
-	def run(self, edit, property_key, descending=False, array_path=""):
+	def run(self, edit, property_key, descending=False, array_path="", json_only=False):
 		clean_key = property_key.strip()
 		if not clean_key:
 			sublime.error_message("Sort JSON Array: Property key cannot be empty.")
@@ -504,7 +524,7 @@ class SortJsonCommand(sublime_plugin.TextCommand):
 				len(target_list), location, clean_key, "descending" if descending else "ascending"
 			)
 
-		_run_sort(self.view, edit, "Sort JSON Array", array_path, list, sort_target)
+		_run_sort(self.view, edit, "Sort JSON Array", array_path, list, sort_target, json_only)
 
 
 class SortJsonArrayCommand(SortJsonCommand):
@@ -532,7 +552,7 @@ class SortJsonObjectKeysCommand(sublime_plugin.TextCommand):
 	def input_description(self):
 		return "Sort JSON Object Keys"
 
-	def run(self, edit, target_path="", recursive=True, descending=False):
+	def run(self, edit, target_path="", recursive=True, descending=False, json_only=False):
 		def sort_target(target_node):
 			_sort_object_keys_in_place(
 				target_node,
@@ -546,5 +566,5 @@ class SortJsonObjectKeysCommand(sublime_plugin.TextCommand):
 			)
 
 		_run_sort(
-			self.view, edit, "Sort JSON Object Keys", target_path, None if recursive else dict, sort_target
+			self.view, edit, "Sort JSON Object Keys", target_path, None if recursive else dict, sort_target, json_only
 		)
