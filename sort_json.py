@@ -38,6 +38,45 @@ def _strip_jsonc(raw_text):
 	)
 
 
+def _get_target_region(view):
+	"""Use the first nonempty selection, or the whole buffer."""
+	selections = [region for region in view.sel() if not region.empty()]
+	return selections[0] if selections else sublime.Region(0, view.size())
+
+
+def _load_target(raw_text, target_path, expected_type=None):
+	document = json.loads(_strip_jsonc(raw_text))
+	return document, _resolve_target_node(document, target_path, expected_type)
+
+
+def _format_document(document, view):
+	settings = view.settings()
+	indent = " " * settings.get("tab_size", 4) if settings.get("translate_tabs_to_spaces", False) else "\t"
+	return json.dumps(document, indent=indent, ensure_ascii=False)
+
+
+def _run_sort(view, edit, label, target_path, expected_type, sort_target):
+	"""Parse, sort, and format before performing a single buffer edit."""
+	try:
+		region = _get_target_region(view)
+		document, target = _load_target(view.substr(region), target_path, expected_type)
+		message = sort_target(target)
+		formatted = _format_document(document, view)
+	except json.JSONDecodeError as exc:
+		sublime.error_message(
+			"{}: Invalid JSON/JSONC at line {}, column {} ({}).".format(
+				label, exc.lineno, exc.colno, exc.msg
+			)
+		)
+		return
+	except (ValueError, RecursionError) as exc:
+		sublime.error_message("{}: {}".format(label, exc))
+		return
+
+	view.replace(edit, region, formatted)
+	sublime.status_message(message)
+
+
 def _detect_container_path_at_cursor(raw_text, cursor_offset):
 	"""Determine the dot-notated path to the innermost array or object enclosing cursor_offset."""
 	stack = []
@@ -308,15 +347,11 @@ class SortPropertyListInputHandler(sublime_plugin.ListInputHandler):
 		return "Select or filter property key to sort by"
 
 	def list_items(self):
-		selections = [r for r in self._view.sel() if not r.empty()]
-		target_region = selections[0] if selections else sublime.Region(0, self._view.size())
-		raw_text = self._view.substr(target_region)
-
 		try:
-			parsed = json.loads(_strip_jsonc(raw_text))
-			target_list = _resolve_target_node(parsed, self._array_path, expected_type=list)
+			region = _get_target_region(self._view)
+			_, target_list = _load_target(self._view.substr(region), self._array_path, list)
 			discovered = _collect_object_keys(target_list)
-		except (json.JSONDecodeError, ValueError) as exc:
+		except (ValueError, RecursionError) as exc:
 			return [
 				sublime.ListInputItem(
 					text="",
@@ -441,45 +476,17 @@ class SortJsonCommand(sublime_plugin.TextCommand):
 			sublime.error_message("Sort JSON Array: Property key cannot be empty.")
 			return
 
-		selections = [r for r in self.view.sel() if not r.empty()]
-		target_region = selections[0] if selections else sublime.Region(0, self.view.size())
-		raw_text = self.view.substr(target_region)
-		sanitized_text = _strip_jsonc(raw_text)
-
-		try:
-			parsed = json.loads(sanitized_text)
-			target_list = _resolve_target_node(parsed, array_path, expected_type=list)
+		def sort_target(target_list):
 			target_list.sort(
 				key=lambda item: _extract_sort_value(item, clean_key),
 				reverse=bool(descending),
 			)
-		except json.JSONDecodeError as exc:
-			sublime.error_message(
-				"Sort JSON Array: Invalid JSON/JSONC at line {}, column {} ({}).".format(
-					exc.lineno, exc.colno, exc.msg
-				)
+			location = " at '{}'".format(array_path.strip()) if array_path.strip() else ""
+			return "Sorted {} objects{} by '{}' ({})".format(
+				len(target_list), location, clean_key, "descending" if descending else "ascending"
 			)
-			return
-		except ValueError as exc:
-			sublime.error_message("Sort JSON Array: {}".format(exc))
-			return
 
-		use_spaces = self.view.settings().get("translate_tabs_to_spaces", False)
-		tab_size = self.view.settings().get("tab_size", 4)
-		indent = " " * tab_size if use_spaces else "\t"
-
-		formatted = json.dumps(parsed, indent=indent, ensure_ascii=False)
-		self.view.replace(edit, target_region, formatted)
-
-		location_msg = " at '{}'".format(array_path.strip()) if array_path.strip() else ""
-		sublime.status_message(
-			"Sorted {} objects{} by '{}' ({})".format(
-				len(target_list),
-				location_msg,
-				clean_key,
-				"descending" if descending else "ascending",
-			)
-		)
+		_run_sort(self.view, edit, "Sort JSON Array", array_path, list, sort_target)
 
 
 class SortJsonArrayCommand(SortJsonCommand):
@@ -508,44 +515,18 @@ class SortJsonObjectKeysCommand(sublime_plugin.TextCommand):
 		return "Sort JSON Object Keys"
 
 	def run(self, edit, target_path="", recursive=True, descending=False):
-		selections = [r for r in self.view.sel() if not r.empty()]
-		target_region = selections[0] if selections else sublime.Region(0, self.view.size())
-		raw_text = self.view.substr(target_region)
-		sanitized_text = _strip_jsonc(raw_text)
-
-		try:
-			parsed = json.loads(sanitized_text)
-			expected = None if recursive else dict
-			target_node = _resolve_target_node(parsed, target_path, expected_type=expected)
+		def sort_target(target_node):
 			_sort_object_keys_in_place(
 				target_node,
 				descending=bool(descending),
 				recursive=bool(recursive),
 			)
-		except json.JSONDecodeError as exc:
-			sublime.error_message(
-				"Sort JSON Object Keys: Invalid JSON/JSONC at line {}, column {} ({}).".format(
-					exc.lineno, exc.colno, exc.msg
-				)
-			)
-			return
-		except ValueError as exc:
-			sublime.error_message("Sort JSON Object Keys: {}".format(exc))
-			return
-
-		use_spaces = self.view.settings().get("translate_tabs_to_spaces", False)
-		tab_size = self.view.settings().get("tab_size", 4)
-		indent = " " * tab_size if use_spaces else "\t"
-
-		formatted = json.dumps(parsed, indent=indent, ensure_ascii=False)
-		self.view.replace(edit, target_region, formatted)
-
-		location_msg = " at '{}'".format(target_path.strip()) if target_path.strip() else ""
-		scope_msg = "recursively" if recursive else "top-level"
-		sublime.status_message(
-			"Sorted JSON object keys {}{} ({})".format(
-				scope_msg,
-				location_msg,
+			location = " at '{}'".format(target_path.strip()) if target_path.strip() else ""
+			return "Sorted JSON object keys {}{} ({})".format(
+				"recursively" if recursive else "top-level", location,
 				"descending" if descending else "ascending",
 			)
+
+		_run_sort(
+			self.view, edit, "Sort JSON Object Keys", target_path, None if recursive else dict, sort_target
 		)
