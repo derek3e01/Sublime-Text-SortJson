@@ -10,8 +10,8 @@ A zero-dependency **Sublime Text 4** plugin to sort JSON and JSONC arrays of obj
 - **Sort JSON Object Property Keys (`sort_json_object_keys`):**
   - Auto-detects the enclosing object or array path under your cursor (or defaults to the root document).
   - Supports **Recursive** sorting (sorts every object across nested objects and arrays) or **Top-Level Only** sorting in ascending (`A -> Z`) or descending (`Z -> A`) order.
-- **JSONC conversion:** The regular commands ask before removing comments or trailing commas and converting the affected region to plain JSON. With no selection, that region is the entire file, even when sorting only a nested object or array. With a selection, only the selected text is rewritten. Cancel leaves the buffer unchanged.
-- **Plain JSON only:** Use the **(Plain JSON Only)** variants in the Command Palette, or pass `"json_only": true` in command arguments. They reject comments and trailing commas in the region being sorted instead of converting it. Both modes reject `NaN` and infinities and reformat the region on a successful sort.
+- **JSONC preservation:** The regular commands ask before reformatting JSONC. Comments attached to object members and array elements move with those entries; trailing commas are removed. With no selection, the entire file is rewritten even when sorting only a nested object or array. With a selection, only the selected text is rewritten. Cancel leaves the buffer unchanged.
+- **Plain JSON only:** Use the **(Plain JSON Only)** variants in the Command Palette, or pass `"json_only": true` in command arguments. They reject comments and trailing commas in the region being sorted. Both modes reject `NaN`, infinities, and numeric literals outside the supported finite float range (for example `1e999`), and reformat the region on a successful sort.
 - **Editor Indentation Preservation:** Formats output using your active view's `translate_tabs_to_spaces` and `tab_size` settings.
 
 ## Installation

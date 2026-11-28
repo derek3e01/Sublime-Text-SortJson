@@ -1,5 +1,6 @@
 import json
 import math
+from decimal import Decimal, InvalidOperation
 import re
 import sublime
 import sublime_plugin
@@ -44,8 +45,165 @@ def _strip_jsonc(raw_text):
 	)
 
 
+class _CommentedList(list):
+	"""A list whose per-element comments follow elements when it is sorted."""
+	def __init__(self, values=(), comments=(), header=(), footer=()):
+		super().__init__(values)
+		self._comments = list(comments)
+		self._header = list(header)
+		self._footer = list(footer)
+
+	def sort(self, *args, **kwargs):
+		entries = list(zip(self, self._comments))
+		key = kwargs.pop("key", None)
+		if key is None:
+			entries.sort(*args, **kwargs)
+		else:
+			entries.sort(*args, key=lambda entry: key(entry[0]), **kwargs)
+		self[:] = [entry[0] for entry in entries]
+		self._comments[:] = [entry[1] for entry in entries]
+
+
+class _CommentedDict(dict):
+	"""A dictionary retaining comments and footer trivia for each member."""
+	def __init__(self, *args, comments=None, header=(), footer=(), **kwargs):
+		super().__init__(*args, **kwargs)
+		self._comments = comments or {}
+		self._header = list(header)
+		self._footer = list(footer)
+
+
+class _JsoncParser:
+	"""Small dependency-free JSONC parser retaining sortable entry trivia."""
+	def __init__(self, text):
+		self.text = text
+		self.pos = 0
+
+	def parse(self):
+		self._trivia()
+		value = self._value()
+		self._trivia()
+		if self.pos != len(self.text):
+			raise json.JSONDecodeError("Extra data", self.text, self.pos)
+		return value
+
+	def _trivia(self):
+		comments = []
+		while self.pos < len(self.text):
+			if self.text[self.pos].isspace():
+				self.pos += 1
+				continue
+			if self.text.startswith("//", self.pos):
+				end = self.text.find("\n", self.pos)
+				end = len(self.text) if end < 0 else end
+				comments.append(self.text[self.pos:end])
+				self.pos = end
+				continue
+			if self.text.startswith("/*", self.pos):
+				end = self.text.find("*/", self.pos + 2)
+				if end < 0:
+					raise json.JSONDecodeError("Unterminated comment", self.text, self.pos)
+				comments.append(self.text[self.pos:end + 2])
+				self.pos = end + 2
+				continue
+			break
+		return comments
+
+	def _value(self):
+		if self.pos >= len(self.text):
+			raise json.JSONDecodeError("Expecting value", self.text, self.pos)
+		char = self.text[self.pos]
+		if char == "{":
+			return self._object()
+		if char == "[":
+			return self._array()
+		if char == '"':
+			return self._string()
+		for literal, value in (("true", True), ("false", False), ("null", None)):
+			if self.text.startswith(literal, self.pos):
+				self.pos += len(literal)
+				return value
+		match = re.match(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", self.text[self.pos:])
+		if not match:
+			raise json.JSONDecodeError("Expecting value", self.text, self.pos)
+		token = match.group(0)
+		self.pos += len(token)
+		return json.loads(token, parse_constant=_reject_constant, parse_float=_parse_finite_float)
+
+	def _string(self):
+		try:
+			value, end = json.JSONDecoder().raw_decode(self.text, self.pos)
+		except ValueError as exc:
+			raise json.JSONDecodeError("Invalid string", self.text, self.pos) from exc
+		if not isinstance(value, str):
+			raise json.JSONDecodeError("Expecting property name", self.text, self.pos)
+		self.pos = end
+		return value
+
+	def _array(self):
+		self.pos += 1
+		header = self._trivia()
+		values, comments = [], []
+		if self.pos < len(self.text) and self.text[self.pos] == "]":
+			self.pos += 1
+			return _CommentedList(values, comments, header=header)
+		leading = header
+		while True:
+			values.append(self._value())
+			trailing = self._trivia()
+			comments.append([leading, trailing])
+			if self.pos >= len(self.text) or self.text[self.pos] not in ",]":
+				raise json.JSONDecodeError("Expecting ',' delimiter", self.text, self.pos)
+			if self.text[self.pos] == "]":
+				self.pos += 1
+				return _CommentedList(values, comments)
+			self.pos += 1
+			between_start = self.pos
+			leading = self._trivia()
+			between = self.text[between_start:self.pos]
+			comment_at = between.find("//")
+			if comment_at >= 0 and "\n" not in between[:comment_at] and leading:
+				comments[-1][1].append(leading.pop(0))
+			if self.pos < len(self.text) and self.text[self.pos] == "]":
+				self.pos += 1
+				return _CommentedList(values, comments, footer=leading)
+
+	def _object(self):
+		self.pos += 1
+		header = self._trivia()
+		values, comments = _CommentedDict(header=header), {}
+		if self.pos < len(self.text) and self.text[self.pos] == "}":
+			self.pos += 1
+			return values
+		leading = header
+		while True:
+			if self.pos >= len(self.text) or self.text[self.pos] != '"':
+				raise json.JSONDecodeError("Expecting property name", self.text, self.pos)
+			key = self._string()
+			self._trivia()
+			if self.pos >= len(self.text) or self.text[self.pos] != ":":
+				raise json.JSONDecodeError("Expecting ':' delimiter", self.text, self.pos)
+			self.pos += 1
+			self._trivia()
+			values[key] = self._value()
+			trailing = self._trivia()
+			comments[key] = [leading, trailing]
+			if self.pos >= len(self.text) or self.text[self.pos] not in ",}":
+				raise json.JSONDecodeError("Expecting ',' delimiter", self.text, self.pos)
+			if self.text[self.pos] == "}":
+				self.pos += 1
+				values._comments = comments
+				return values
+			self.pos += 1
+			leading = self._trivia()
+			if self.pos < len(self.text) and self.text[self.pos] == "}":
+				self.pos += 1
+				values._comments, values._footer = comments, leading
+				return values
+
+
 def _get_target_region(view):
-	"""Use one selection or the whole buffer; never ignore extra regions."""
+	"""Use exactly one selection/cursor or reject an ambiguous command."""
 	selections = view.sel()
 	if len(selections) > 1:
 		raise ValueError("Multiple selections or cursors are not supported. Keep just one and try again.")
@@ -59,22 +217,94 @@ def _reject_constant(token):
 
 
 def _parse_finite_float(token):
-	value = float(token)
-	if not math.isfinite(value):
+	"""Parse a JSON decimal exactly, rejecting values outside float range."""
+	try:
+		value = Decimal(token)
+	except InvalidOperation:
+		raise ValueError("{} is not a valid JSON number.".format(token)) from None
+	# JSON accepts arbitrarily large decimals, but this package deliberately
+	# bounds them to finite binary-float range for predictable formatting.
+	if not value.is_finite() or not math.isfinite(float(value)):
 		raise ValueError("Number {} is outside the supported finite float range.".format(token))
 	return value
 
 
+def _validate_numbers(value):
+	"""Reject programmatic non-finite or out-of-range numeric values before output."""
+	if isinstance(value, Decimal):
+		if not value.is_finite() or not math.isfinite(float(value)):
+			raise ValueError("Number {} is outside the supported finite float range.".format(value))
+	elif isinstance(value, float) and not math.isfinite(value):
+		raise ValueError("Number {} is outside the supported finite float range.".format(value))
+	elif isinstance(value, dict):
+		for child in value.values():
+			_validate_numbers(child)
+	elif isinstance(value, list):
+		for child in value:
+			_validate_numbers(child)
+
+
 def _load_target(raw_text, target_path, expected_type=None, json_only=False):
-	source = raw_text if json_only else _strip_jsonc(raw_text)
-	document = json.loads(source, parse_constant=_reject_constant, parse_float=_parse_finite_float)
-	return document, _resolve_target_node(document, target_path, expected_type), source != raw_text
+	if json_only:
+		document = json.loads(raw_text, parse_constant=_reject_constant, parse_float=_parse_finite_float)
+		return document, _resolve_target_node(document, target_path, expected_type), False
+	document = _JsoncParser(raw_text).parse()
+	return document, _resolve_target_node(document, target_path, expected_type), bool(
+		re.search(r"//|/\*|,\s*[}\]]", raw_text)
+	)
+
+
+def _format_comments(comments, indent, level):
+	"""Render retained leading and trailing comments without changing ownership."""
+	prefix = indent * level
+	lines = []
+
+	def append(group):
+		for comment in group:
+			if isinstance(comment, (list, tuple)):
+				append(comment)
+			else:
+				for line in comment.splitlines() or [comment]:
+					lines.append(prefix + line.strip())
+
+	append(comments)
+	return "\n".join(lines) + ("\n" if lines else "")
+
+
+def _format_jsonc(value, indent, level=0):
+	if isinstance(value, _CommentedList):
+		if not value:
+			return "[]"
+		entries = []
+		for item, comments in zip(value, value._comments):
+			entries.append(_format_comments(comments, indent, level + 1) + indent * (level + 1) + _format_jsonc(item, indent, level + 1))
+		return "[\n" + ",\n".join(entries) + "\n" + indent * level + "]"
+	if isinstance(value, _CommentedDict):
+		if not value:
+			return "{}"
+		entries = []
+		for key, item in value.items():
+			entries.append(_format_comments(value._comments.get(key, ()), indent, level + 1) + indent * (level + 1) + json.dumps(key, ensure_ascii=False) + ": " + _format_jsonc(item, indent, level + 1))
+		return "{\n" + ",\n".join(entries) + "\n" + indent * level + "}"
+	if isinstance(value, list):
+		return "[]" if not value else "[\n" + ",\n".join(
+			indent * (level + 1) + _format_jsonc(item, indent, level + 1) for item in value
+		) + "\n" + indent * level + "]"
+	if isinstance(value, dict):
+		return "{}" if not value else "{\n" + ",\n".join(
+			indent * (level + 1) + json.dumps(key, ensure_ascii=False) + ": "
+			+ _format_jsonc(item, indent, level + 1) for key, item in value.items()
+		) + "\n" + indent * level + "}"
+	if isinstance(value, Decimal):
+		return str(value)
+	return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
 def _format_document(document, view):
+	_validate_numbers(document)
 	settings = view.settings()
 	indent = " " * settings.get("tab_size", 4) if settings.get("translate_tabs_to_spaces", False) else "\t"
-	return json.dumps(document, indent=indent, ensure_ascii=False, allow_nan=False)
+	return _format_jsonc(document, indent)
 
 
 def _run_sort(view, edit, label, target_path, expected_type, sort_target, json_only=False):
@@ -101,9 +331,9 @@ def _run_sort(view, edit, label, target_path, expected_type, sort_target, json_o
 		selections = view.sel()
 		scope = "the selected text" if selections and not selections[0].empty() else "the entire file"
 		if not sublime.ok_cancel_dialog(
-			"Sorting will convert {} to plain JSON. It will remove comments and trailing commas "
-			"and reformat that region, even outside the object or array being sorted. Continue?".format(scope),
-			"Convert and Sort",
+			"Sorting will reformat {} as JSONC. Comments move with their object members or array elements; "
+			"trailing commas are removed. Continue?".format(scope),
+			"Reformat and Sort",
 		):
 			return
 
@@ -281,11 +511,16 @@ def _sort_object_keys_in_place(node, descending=False, recursive=True):
 			key=lambda kv: kv[0].lower(),
 			reverse=bool(descending),
 		)
+		comments = getattr(node, "_comments", None)
+		if comments is not None:
+			comments = {key: comments.get(key, ([], [])) for key, _ in sorted_items}
 		node.clear()
 		for k, v in sorted_items:
 			if recursive:
 				_sort_object_keys_in_place(v, descending=descending, recursive=True)
 			node[k] = v
+		if comments is not None:
+			node._comments = comments
 	elif isinstance(node, list) and recursive:
 		for item in node:
 			_sort_object_keys_in_place(item, descending=descending, recursive=True)
@@ -330,7 +565,7 @@ def _format_sample_annotation(sample_val):
 		return "null"
 	if isinstance(sample_val, bool):
 		return "bool (e.g., {})".format("true" if sample_val else "false")
-	if isinstance(sample_val, (int, float)):
+	if isinstance(sample_val, (int, float, Decimal)):
 		return "number (e.g., {})".format(sample_val)
 	if isinstance(sample_val, list):
 		return "array [{} items]".format(len(sample_val))
@@ -357,12 +592,23 @@ def _extract_sort_value(item, key_path):
 		return (4, "")
 	if isinstance(current, bool):
 		return (0, int(current))
-	if isinstance(current, (int, float)):
+	if isinstance(current, (int, float, Decimal)):
+		# Fraction compares integers and floats exactly without converting a huge
+		# JSON integer to float (which can overflow or lose ordering precision).
 		return (1, current)
 	if isinstance(current, str):
 		return (2, current.lower())
-	return (3, json.dumps(current, sort_keys=True, ensure_ascii=False, allow_nan=False).lower())
+	return (3, _format_jsonc(_sort_keys_copy(current), "").lower())
 
+
+
+def _sort_keys_copy(value):
+	"""Copy compound sort values with deterministic key ordering."""
+	if isinstance(value, dict):
+		return {key: _sort_keys_copy(value[key]) for key in sorted(value)}
+	if isinstance(value, list):
+		return [_sort_keys_copy(item) for item in value]
+	return value
 
 
 class ArrayPathInputHandler(sublime_plugin.TextInputHandler):
